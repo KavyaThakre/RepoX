@@ -119,9 +119,11 @@ export default function Dashboard() {
             <div className="cli-box">
               repox login
               <br />
+              repox clone &lt;owner/repo&gt;
+              <br />
               repox init
               <br />
-              repox remote &lt;repo-name&gt;
+              repox remote &lt;repo&gt;
               <br />
               repox add .
               <br />
@@ -129,9 +131,7 @@ export default function Dashboard() {
               <br />
               repox push
               <br />
-              repox pull
-              <br />
-              repox log / status
+              repox pull / log / status
             </div>
           </div>
         </aside>

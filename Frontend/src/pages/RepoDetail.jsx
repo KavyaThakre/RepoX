@@ -12,6 +12,9 @@ import {
   RotateCcw,
   RefreshCw,
   CloudDownload,
+  Download,
+  Pencil,
+  Copy,
   Trash2,
   CheckCircle2,
 } from "lucide-react";
@@ -29,6 +32,10 @@ export default function RepoDetail() {
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const [syncingS3, setSyncingS3] = useState(false);
+  const [downloadingZip, setDownloadingZip] = useState(false);
+  const [inlineEditing, setInlineEditing] = useState(false);
+  const [inlineContent, setInlineContent] = useState("");
+  const [inlineMessage, setInlineMessage] = useState("");
 
   // Commit form
   const [filePath, setFilePath] = useState("");
@@ -156,6 +163,80 @@ export default function RepoDetail() {
       setError(err.message);
     } finally {
       setSyncingS3(false);
+    }
+  };
+
+  const handleDownloadZip = async () => {
+    setError("");
+    setDownloadingZip(true);
+    try {
+      await api.downloadRepoZip(repo._id, repo.name);
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setDownloadingZip(false);
+    }
+  };
+
+  const handleDownloadSingleFile = (file) => {
+    const blob = new Blob([file.content || ""], { type: "text/plain;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = file.path.split("/").pop() || "file.txt";
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+  };
+
+  const handleSaveInlineEdit = async (e) => {
+    e.preventDefault();
+    if (!selectedFile) return;
+    setError("");
+    setNotice("");
+    try {
+      const msg = inlineMessage.trim() || `Update ${selectedFile.path}`;
+      const res = await api.createCommit(repo._id, {
+        message: msg,
+        files: [{ path: selectedFile.path, content: inlineContent }],
+      });
+      setRepo((prev) => ({
+        ...res.repository,
+        owner: prev.owner,
+        issues: prev.issues,
+      }));
+      const updated = res.repository.content.find(
+        (f) => f.path === selectedFile.path
+      );
+      if (updated) setSelectedFile(updated);
+      setInlineEditing(false);
+      setInlineMessage("");
+      setNotice(`Committed "${res.commit.message}"`);
+    } catch (err) {
+      setError(err.message);
+    }
+  };
+
+  const handleDeleteFile = async (targetPath) => {
+    if (!window.confirm(`Delete "${targetPath}" and commit removal?`)) return;
+    setError("");
+    setNotice("");
+    try {
+      const res = await api.deleteFile(repo._id, {
+        filePath: targetPath,
+        message: `Delete ${targetPath}`,
+      });
+      setRepo((prev) => ({
+        ...res.repository,
+        owner: prev.owner,
+        issues: prev.issues,
+      }));
+      setInlineEditing(false);
+      setSelectedFile(res.repository.content?.[0] || null);
+      setNotice(`Deleted ${targetPath}`);
+    } catch (err) {
+      setError(err.message);
     }
   };
 
@@ -336,6 +417,16 @@ export default function RepoDetail() {
           )}
           <button
             type="button"
+            className="btn btn-sm btn-primary"
+            onClick={handleDownloadZip}
+            disabled={downloadingZip}
+            title="Download all repository files as a ZIP archive"
+          >
+            <Download size={14} />{" "}
+            {downloadingZip ? "Preparing ZIP..." : "Download ZIP"}
+          </button>
+          <button
+            type="button"
             className="btn btn-sm"
             onClick={handleStar}
             disabled={!user}
@@ -406,8 +497,7 @@ export default function RepoDetail() {
                     }}
                     onClick={() => {
                       setSelectedFile(file);
-                      setFilePath(file.path);
-                      setFileContent(file.content);
+                      setInlineEditing(false);
                     }}
                   >
                     <FileText size={14} />
@@ -423,32 +513,118 @@ export default function RepoDetail() {
           </div>
 
           <div style={{ display: "flex", flexDirection: "column", gap: 18 }}>
+            <div className="card" style={{ padding: "12px 16px" }}>
+              <div
+                style={{
+                  display: "flex",
+                  justifyContent: "space-between",
+                  alignItems: "center",
+                  flexWrap: "wrap",
+                  gap: 10,
+                }}
+              >
+                <span className="muted" style={{ fontSize: "0.85rem" }}>
+                  Clone via CLI:{" "}
+                  <code>
+                    repox clone {repo.owner?.username}/{repo.name}
+                  </code>
+                </span>
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  onClick={() => {
+                    navigator.clipboard?.writeText(
+                      `repox clone ${repo.owner?.username}/${repo.name}`
+                    );
+                    setNotice("Copied clone command to clipboard.");
+                  }}
+                >
+                  <Copy size={13} /> Copy
+                </button>
+              </div>
+            </div>
+
             {selectedFile && (
               <div className="card">
                 <div className="card-title">
                   <span>{selectedFile.path}</span>
-                  {isOwner && (
+                  <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
                     <button
                       type="button"
                       className="btn btn-sm"
-                      onClick={() => {
-                        setFilePath(selectedFile.path);
-                        setFileContent(selectedFile.content);
-                      }}
+                      onClick={() => handleDownloadSingleFile(selectedFile)}
+                      title="Download this file"
                     >
-                      Load into editor
+                      <Download size={13} /> Raw
                     </button>
-                  )}
+                    {isOwner && !inlineEditing && (
+                      <>
+                        <button
+                          type="button"
+                          className="btn btn-sm"
+                          onClick={() => {
+                            setInlineContent(selectedFile.content || "");
+                            setInlineMessage(`Update ${selectedFile.path}`);
+                            setInlineEditing(true);
+                          }}
+                        >
+                          <Pencil size={13} /> Edit
+                        </button>
+                        <button
+                          type="button"
+                          className="btn btn-danger btn-sm"
+                          onClick={() => handleDeleteFile(selectedFile.path)}
+                        >
+                          <Trash2 size={13} /> Delete
+                        </button>
+                      </>
+                    )}
+                  </div>
                 </div>
-                <pre className="code-block">
-                  {selectedFile.content || "(empty file)"}
-                </pre>
+
+                {inlineEditing ? (
+                  <form onSubmit={handleSaveInlineEdit}>
+                    <div className="form-group">
+                      <textarea
+                        className="textarea code-editor"
+                        value={inlineContent}
+                        onChange={(e) => setInlineContent(e.target.value)}
+                      />
+                    </div>
+                    <div className="form-group">
+                      <label className="form-label">Commit message</label>
+                      <input
+                        className="input"
+                        value={inlineMessage}
+                        onChange={(e) => setInlineMessage(e.target.value)}
+                        placeholder={`Update ${selectedFile.path}`}
+                        required
+                      />
+                    </div>
+                    <div style={{ display: "flex", gap: 8 }}>
+                      <button type="submit" className="btn btn-primary btn-sm">
+                        Commit changes
+                      </button>
+                      <button
+                        type="button"
+                        className="btn btn-sm"
+                        onClick={() => setInlineEditing(false)}
+                      >
+                        Cancel
+                      </button>
+                    </div>
+                  </form>
+                ) : (
+                  <pre className="code-block">
+                    {selectedFile.content || "(empty file)"}
+                  </pre>
+                )}
               </div>
             )}
 
             {isOwner && (
               <div className="card">
-                <h3 className="card-title">Add or Update File & Commit</h3>
+                <h3 className="card-title">Create New File &amp; Commit</h3>
                 <form onSubmit={handleCommitFile}>
                   <div className="form-group">
                     <label className="form-label">File path</label>

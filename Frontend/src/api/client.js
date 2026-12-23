@@ -64,6 +64,29 @@ export const api = {
     request(`/repos/${id}/sync-local`, { method: "POST" }),
   syncS3Commits: (id) =>
     request(`/repos/${id}/sync-s3`, { method: "POST" }),
+  deleteFile: (id, payload) =>
+    request(`/repos/${id}/files`, {
+      method: "DELETE",
+      body: JSON.stringify(payload),
+    }),
+  downloadRepoZip: async (id, repoName) => {
+    const token = getToken();
+    const headers = token ? { Authorization: `Bearer ${token}` } : {};
+    const res = await fetch(`${API_BASE}/repos/${id}/download`, { headers });
+    if (!res.ok) {
+      const errData = await res.json().catch(() => ({}));
+      throw new Error(errData.message || `Download failed (${res.status})`);
+    }
+    const blob = await res.blob();
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `${repoName || "repository"}.zip`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+  },
 
   // Issues
   getIssues: (repoId, status = "") =>

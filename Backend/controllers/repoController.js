@@ -1,4 +1,4 @@
-const fs = require("fs").promises;
+﻿const fs = require("fs").promises;
 const path = require("path");
 const mongoose = require("mongoose");
 const { v4: uuidv4 } = require("uuid");
@@ -6,6 +6,7 @@ const Repository = require("../models/repoModel");
 const User = require("../models/userModel");
 const Issue = require("../models/issueModel");
 const { readCommitMetadata, listCommitFiles } = require("./log");
+const { buildZipBuffer } = require("../utils/zipBuilder");
 
 async function createRepository(req, res) {
   const { name, description, visibility, initReadme } = req.body;
@@ -99,6 +100,89 @@ async function getAllRepositories(req, res) {
   } catch (err) {
     console.error("Error fetching repositories:", err);
     return res.status(500).json({ message: "Server error" });
+  }
+}
+
+async function deleteFileFromRepo(req, res) {
+  const { id } = req.params;
+  const { filePath, message } = req.body;
+
+  try {
+    if (!mongoose.isValidObjectId(id)) {
+      return res.status(400).json({ message: "Invalid repository ID" });
+    }
+    if (!filePath || !filePath.trim()) {
+      return res.status(400).json({ message: "File path is required" });
+    }
+
+    const repo = await Repository.findById(id);
+    if (!repo) {
+      return res.status(404).json({ message: "Repository not found" });
+    }
+    if (repo.owner.toString() !== req.user.id) {
+      return res.status(403).json({ message: "Forbidden" });
+    }
+
+    const cleanPath = filePath.trim().replace(/^\/+/, "");
+    const existing = repo.content.find((f) => f.path === cleanPath);
+    if (!existing) {
+      return res.status(404).json({ message: "File not found in repository" });
+    }
+
+    repo.content = repo.content.filter((f) => f.path !== cleanPath);
+    const deleteCommit = {
+      commitId: uuidv4(),
+      message: (message && message.trim()) || `Delete ${cleanPath}`,
+      author: req.user.username,
+      date: new Date(),
+      files: [],
+    };
+    repo.commits.unshift(deleteCommit);
+    await repo.save();
+
+    const io = req.app.get("io");
+    if (io) {
+      io.emit("repo:commit", { repoId: id, commit: deleteCommit });
+    }
+
+    return res.json({ commit: deleteCommit, repository: repo });
+  } catch (err) {
+    console.error("Error deleting file:", err);
+    return res.status(500).json({ message: "Server error" });
+  }
+}
+
+async function downloadRepositoryZip(req, res) {
+  const { id } = req.params;
+  const viewerId = req.user ? req.user.id : null;
+
+  try {
+    if (!mongoose.isValidObjectId(id)) {
+      return res.status(400).json({ message: "Invalid repository ID" });
+    }
+
+    const repo = await Repository.findById(id).lean();
+    if (!repo) {
+      return res.status(404).json({ message: "Repository not found" });
+    }
+    if (!repo.visibility && repo.owner.toString() !== viewerId) {
+      return res.status(403).json({ message: "This repository is private" });
+    }
+
+    const files = repo.content && repo.content.length > 0
+      ? repo.content
+      : [{ path: "README.md", content: `# ${repo.name}\n\n${repo.description || ""}\n` }];
+
+    const zipBuf = buildZipBuffer(files);
+    const safeName = repo.name.replace(/[^a-zA-Z0-9._-]/g, "_");
+
+    res.setHeader("Content-Type", "application/zip");
+    res.setHeader("Content-Disposition", `attachment; filename="${safeName}.zip"`);
+    res.setHeader("Content-Length", zipBuf.length);
+    return res.send(zipBuf);
+  } catch (err) {
+    console.error("Error generating ZIP:", err);
+    return res.status(500).json({ message: "Failed to build repository ZIP" });
   }
 }
 
@@ -666,6 +750,8 @@ module.exports = {
   syncLocalCommitsToRepo,
   syncS3CommitsToRepo,
   pushCommitsFromCli,
+  deleteFileFromRepo,
+  downloadRepositoryZip,
   toggleVisibilityById,
   toggleStarRepository,
   deleteRepositoryById,

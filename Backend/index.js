@@ -17,6 +17,7 @@ const { log } = require("./controllers/log");
 const { revert } = require("./controllers/revert");
 const { loginCli, logoutCli } = require("./controllers/cliAuth");
 const { linkRemote } = require("./controllers/remote");
+const { cloneRepo } = require("./controllers/clone");
 const mainRouter = require("./routes/mainRouter");
 
 dotenv.config({ path: path.join(__dirname, ".env") });
@@ -42,6 +43,21 @@ yargs(hideBin(process.argv))
       y.positional("repo", { type: "string", description: "Repository name or ID" });
     },
     (argv) => linkRemote(argv.repo)
+  )
+  .command(
+    "clone <repo> [dir]",
+    "Clone a remote web repository to your computer",
+    (y) => {
+      y.positional("repo", {
+        type: "string",
+        description: "Repository name, owner/name, or ID",
+      });
+      y.positional("dir", {
+        type: "string",
+        description: "Optional destination folder",
+      });
+    },
+    (argv) => cloneRepo(argv.repo, argv.dir)
   )
   .command(
     "add <file>",

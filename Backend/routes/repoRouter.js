@@ -7,9 +7,11 @@ const repoRouter = express.Router();
 repoRouter.post("/", requireAuth, repoController.createRepository);
 repoRouter.get("/", optionalAuth, repoController.getAllRepositories);
 repoRouter.get("/user/:userId", optionalAuth, repoController.fetchRepositoriesForUser);
+repoRouter.get("/:id/download", optionalAuth, repoController.downloadRepositoryZip);
 repoRouter.get("/:id", optionalAuth, repoController.fetchRepositoryById);
 repoRouter.put("/:id", requireAuth, repoController.updateRepositoryById);
 repoRouter.post("/:id/commits", requireAuth, repoController.createRepoCommit);
+repoRouter.delete("/:id/files", requireAuth, repoController.deleteFileFromRepo);
 repoRouter.post(
   "/:id/commits/:commitId/revert",
   requireAuth,
