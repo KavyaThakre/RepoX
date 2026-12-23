@@ -1,0 +1,472 @@
+const fs = require("fs").promises;
+const path = require("path");
+const mongoose = require("mongoose");
+const { v4: uuidv4 } = require("uuid");
+const Repository = require("../models/repoModel");
+const User = require("../models/userModel");
+const Issue = require("../models/issueModel");
+const { readCommitMetadata, listCommitFiles } = require("./log");
+
+async function createRepository(req, res) {
+  const { name, description, visibility, initReadme } = req.body;
+  const owner = req.user.id;
+
+  try {
+    if (!name || !name.trim()) {
+      return res.status(400).json({ message: "Repository name is required" });
+    }
+
+    const cleanName = name.trim();
+    const existing = await Repository.findOne({ owner, name: cleanName });
+    if (existing) {
+      return res
+        .status(409)
+        .json({ message: "You already have a repository with this name" });
+    }
+
+    const initialFiles = [];
+    const initialCommits = [];
+
+    if (initReadme) {
+      const readme = {
+        path: "README.md",
+        content: `# ${cleanName}\n\n${description || "Created with RepoX."}\n`,
+      };
+      initialFiles.push(readme);
+      initialCommits.push({
+        commitId: uuidv4(),
+        message: "Initial commit",
+        author: req.user.username,
+        date: new Date(),
+        files: [readme],
+      });
+    }
+
+    const repo = await Repository.create({
+      name: cleanName,
+      description: description || "",
+      visibility: visibility !== undefined ? Boolean(visibility) : true,
+      owner,
+      content: initialFiles,
+      commits: initialCommits,
+    });
+
+    await User.findByIdAndUpdate(owner, {
+      $addToSet: { repositories: repo._id },
+    });
+
+    const populated = await Repository.findById(repo._id).populate(
+      "owner",
+      "username email"
+    );
+
+    return res.status(201).json(populated);
+  } catch (err) {
+    console.error("Error creating repository:", err);
+    return res.status(500).json({ message: "Server error creating repository" });
+  }
+}
+
+async function getAllRepositories(req, res) {
+  const search = (req.query.search || "").trim();
+  const viewerId = req.user ? req.user.id : null;
+
+  try {
+    const visibilityFilter = viewerId
+      ? { $or: [{ visibility: true }, { owner: viewerId }] }
+      : { visibility: true };
+
+    const query = search
+      ? {
+          $and: [
+            visibilityFilter,
+            {
+              $or: [
+                { name: { $regex: search, $options: "i" } },
+                { description: { $regex: search, $options: "i" } },
+              ],
+            },
+          ],
+        }
+      : visibilityFilter;
+
+    const repos = await Repository.find(query)
+      .populate("owner", "username email")
+      .sort({ updatedAt: -1 })
+      .lean();
+
+    return res.json(repos);
+  } catch (err) {
+    console.error("Error fetching repositories:", err);
+    return res.status(500).json({ message: "Server error" });
+  }
+}
+
+async function fetchRepositoryById(req, res) {
+  const { id } = req.params;
+  const viewerId = req.user ? req.user.id : null;
+
+  try {
+    if (!mongoose.isValidObjectId(id)) {
+      return res.status(400).json({ message: "Invalid repository ID" });
+    }
+
+    const repo = await Repository.findById(id)
+      .populate("owner", "username email bio")
+      .populate({
+        path: "issues",
+        populate: { path: "author", select: "username" },
+        options: { sort: { createdAt: -1 } },
+      });
+
+    if (!repo) {
+      return res.status(404).json({ message: "Repository not found" });
+    }
+
+    if (!repo.visibility && repo.owner._id.toString() !== viewerId) {
+      return res.status(403).json({ message: "This repository is private" });
+    }
+
+    return res.json(repo);
+  } catch (err) {
+    console.error("Error fetching repository:", err);
+    return res.status(500).json({ message: "Server error" });
+  }
+}
+
+async function fetchRepositoriesForUser(req, res) {
+  const { userId } = req.params;
+  const viewerId = req.user ? req.user.id : null;
+
+  try {
+    if (!mongoose.isValidObjectId(userId)) {
+      return res.status(400).json({ message: "Invalid user ID" });
+    }
+
+    const filter =
+      viewerId === userId
+        ? { owner: userId }
+        : { owner: userId, visibility: true };
+
+    const repos = await Repository.find(filter)
+      .populate("owner", "username")
+      .sort({ updatedAt: -1 })
+      .lean();
+
+    return res.json(repos);
+  } catch (err) {
+    console.error("Error fetching user repositories:", err);
+    return res.status(500).json({ message: "Server error" });
+  }
+}
+
+async function updateRepositoryById(req, res) {
+  const { id } = req.params;
+  const { description, visibility, name } = req.body;
+
+  try {
+    if (!mongoose.isValidObjectId(id)) {
+      return res.status(400).json({ message: "Invalid repository ID" });
+    }
+
+    const repo = await Repository.findById(id);
+    if (!repo) {
+      return res.status(404).json({ message: "Repository not found" });
+    }
+    if (repo.owner.toString() !== req.user.id) {
+      return res.status(403).json({ message: "Forbidden" });
+    }
+
+    if (typeof name === "string" && name.trim()) repo.name = name.trim();
+    if (typeof description === "string") repo.description = description;
+    if (typeof visibility === "boolean") repo.visibility = visibility;
+
+    await repo.save();
+    return res.json(repo);
+  } catch (err) {
+    console.error("Error updating repository:", err);
+    return res.status(500).json({ message: "Server error" });
+  }
+}
+
+async function createRepoCommit(req, res) {
+  const { id } = req.params;
+  const { message, files } = req.body;
+
+  try {
+    if (!mongoose.isValidObjectId(id)) {
+      return res.status(400).json({ message: "Invalid repository ID" });
+    }
+    if (!message || !message.trim()) {
+      return res.status(400).json({ message: "Commit message is required" });
+    }
+    if (!Array.isArray(files) || files.length === 0) {
+      return res.status(400).json({ message: "At least one file is required" });
+    }
+
+    const repo = await Repository.findById(id);
+    if (!repo) {
+      return res.status(404).json({ message: "Repository not found" });
+    }
+    if (repo.owner.toString() !== req.user.id) {
+      return res.status(403).json({ message: "Forbidden" });
+    }
+
+    const fileMap = new Map(repo.content.map((f) => [f.path, f.content]));
+    const changedFiles = [];
+
+    for (const file of files) {
+      if (!file.path || !file.path.trim()) continue;
+      const cleanPath = file.path.trim().replace(/^\/+/, "");
+      const content = typeof file.content === "string" ? file.content : "";
+      fileMap.set(cleanPath, content);
+      changedFiles.push({ path: cleanPath, content });
+    }
+
+    if (changedFiles.length === 0) {
+      return res.status(400).json({ message: "No valid files provided" });
+    }
+
+    repo.content = Array.from(fileMap.entries()).map(([filePath, content]) => ({
+      path: filePath,
+      content,
+    }));
+
+    const newCommit = {
+      commitId: uuidv4(),
+      message: message.trim(),
+      author: req.user.username,
+      date: new Date(),
+      files: changedFiles,
+    };
+
+    repo.commits.unshift(newCommit);
+    await repo.save();
+
+    const io = req.app.get("io");
+    if (io) {
+      io.emit("repo:commit", { repoId: id, commit: newCommit });
+    }
+
+    return res.status(201).json({ commit: newCommit, repository: repo });
+  } catch (err) {
+    console.error("Error committing to repository:", err);
+    return res.status(500).json({ message: "Server error" });
+  }
+}
+
+async function revertRepoCommit(req, res) {
+  const { id, commitId } = req.params;
+  try {
+    if (!mongoose.isValidObjectId(id)) {
+      return res.status(400).json({ message: "Invalid repository ID" });
+    }
+
+    const repo = await Repository.findById(id);
+    if (!repo) {
+      return res.status(404).json({ message: "Repository not found" });
+    }
+    if (repo.owner.toString() !== req.user.id) {
+      return res.status(403).json({ message: "Forbidden" });
+    }
+
+    const targetCommit = repo.commits.find((c) => c.commitId === commitId);
+    if (!targetCommit) {
+      return res.status(404).json({ message: "Commit not found" });
+    }
+
+    const fileMap = new Map(repo.content.map((f) => [f.path, f.content]));
+    for (const f of targetCommit.files) {
+      fileMap.set(f.path, f.content);
+    }
+
+    repo.content = Array.from(fileMap.entries()).map(([filePath, content]) => ({
+      path: filePath,
+      content,
+    }));
+
+    const revertCommit = {
+      commitId: uuidv4(),
+      message: `Revert to "${targetCommit.message}" (${commitId.slice(0, 8)})`,
+      author: req.user.username,
+      date: new Date(),
+      files: targetCommit.files,
+    };
+
+    repo.commits.unshift(revertCommit);
+    await repo.save();
+
+    return res.json({ commit: revertCommit, repository: repo });
+  } catch (err) {
+    console.error("Error reverting commit:", err);
+    return res.status(500).json({ message: "Server error" });
+  }
+}
+
+async function syncLocalCommitsToRepo(req, res) {
+  const { id } = req.params;
+  try {
+    if (!mongoose.isValidObjectId(id)) {
+      return res.status(400).json({ message: "Invalid repository ID" });
+    }
+
+    const repo = await Repository.findById(id);
+    if (!repo) {
+      return res.status(404).json({ message: "Repository not found" });
+    }
+    if (repo.owner.toString() !== req.user.id) {
+      return res.status(403).json({ message: "Forbidden" });
+    }
+
+    const commitsPath = path.join(process.cwd(), ".git", "commits");
+    let entries = [];
+    try {
+      entries = await fs.readdir(commitsPath, { withFileTypes: true });
+    } catch {
+      return res.status(404).json({ message: "No local .git/commits found" });
+    }
+
+    const existingIds = new Set(repo.commits.map((c) => c.commitId));
+    const imported = [];
+    const fileMap = new Map(repo.content.map((f) => [f.path, f.content]));
+
+    for (const entry of entries) {
+      if (!entry.isDirectory() || existingIds.has(entry.name)) continue;
+      const commitDir = path.join(commitsPath, entry.name);
+      const meta = await readCommitMetadata(commitDir, entry.name);
+      const relFiles = await listCommitFiles(commitDir);
+
+      const loadedFiles = [];
+      for (const rel of relFiles) {
+        const content = await fs.readFile(path.join(commitDir, rel), "utf8");
+        loadedFiles.push({ path: rel, content });
+        fileMap.set(rel, content);
+      }
+
+      const commitObj = {
+        commitId: meta.id,
+        message: meta.message,
+        author: req.user.username,
+        date: meta.date ? new Date(meta.date) : new Date(),
+        files: loadedFiles,
+      };
+      imported.push(commitObj);
+    }
+
+    imported.sort((a, b) => new Date(b.date) - new Date(a.date));
+    repo.commits = [...imported, ...repo.commits];
+    repo.content = Array.from(fileMap.entries()).map(([filePath, content]) => ({
+      path: filePath,
+      content,
+    }));
+
+    await repo.save();
+    return res.json({
+      importedCount: imported.length,
+      repository: repo,
+    });
+  } catch (err) {
+    console.error("Error syncing local commits:", err);
+    return res.status(500).json({ message: "Server error" });
+  }
+}
+
+async function toggleVisibilityById(req, res) {
+  const { id } = req.params;
+  try {
+    if (!mongoose.isValidObjectId(id)) {
+      return res.status(400).json({ message: "Invalid repository ID" });
+    }
+
+    const repo = await Repository.findById(id);
+    if (!repo) {
+      return res.status(404).json({ message: "Repository not found" });
+    }
+    if (repo.owner.toString() !== req.user.id) {
+      return res.status(403).json({ message: "Forbidden" });
+    }
+
+    repo.visibility = !repo.visibility;
+    await repo.save();
+    return res.json({ visibility: repo.visibility, repository: repo });
+  } catch (err) {
+    console.error("Error toggling visibility:", err);
+    return res.status(500).json({ message: "Server error" });
+  }
+}
+
+async function toggleStarRepository(req, res) {
+  const { id } = req.params;
+  const userId = req.user.id;
+
+  try {
+    if (!mongoose.isValidObjectId(id)) {
+      return res.status(400).json({ message: "Invalid repository ID" });
+    }
+
+    const repo = await Repository.findById(id);
+    if (!repo) {
+      return res.status(404).json({ message: "Repository not found" });
+    }
+
+    const alreadyStarred = repo.stars.some((uid) => uid.toString() === userId);
+    if (alreadyStarred) {
+      repo.stars.pull(userId);
+      await User.findByIdAndUpdate(userId, { $pull: { starRepos: id } });
+    } else {
+      repo.stars.push(userId);
+      await User.findByIdAndUpdate(userId, { $addToSet: { starRepos: id } });
+    }
+
+    await repo.save();
+    return res.json({
+      starred: !alreadyStarred,
+      starsCount: repo.stars.length,
+      stars: repo.stars,
+    });
+  } catch (err) {
+    console.error("Error toggling star:", err);
+    return res.status(500).json({ message: "Server error" });
+  }
+}
+
+async function deleteRepositoryById(req, res) {
+  const { id } = req.params;
+  try {
+    if (!mongoose.isValidObjectId(id)) {
+      return res.status(400).json({ message: "Invalid repository ID" });
+    }
+
+    const repo = await Repository.findById(id);
+    if (!repo) {
+      return res.status(404).json({ message: "Repository not found" });
+    }
+    if (repo.owner.toString() !== req.user.id) {
+      return res.status(403).json({ message: "Forbidden" });
+    }
+
+    await Issue.deleteMany({ repository: id });
+    await User.findByIdAndUpdate(repo.owner, { $pull: { repositories: id } });
+    await User.updateMany({ starRepos: id }, { $pull: { starRepos: id } });
+    await Repository.findByIdAndDelete(id);
+
+    return res.json({ message: "Repository deleted successfully" });
+  } catch (err) {
+    console.error("Error deleting repository:", err);
+    return res.status(500).json({ message: "Server error" });
+  }
+}
+
+module.exports = {
+  createRepository,
+  getAllRepositories,
+  fetchRepositoryById,
+  fetchRepositoriesForUser,
+  updateRepositoryById,
+  createRepoCommit,
+  revertRepoCommit,
+  syncLocalCommitsToRepo,
+  toggleVisibilityById,
+  toggleStarRepository,
+  deleteRepositoryById,
+};
