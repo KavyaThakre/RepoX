@@ -117,21 +117,21 @@ export default function Dashboard() {
               </span>
             </div>
             <div className="cli-box">
+              repox login
+              <br />
               repox init
+              <br />
+              repox remote &lt;repo-name&gt;
               <br />
               repox add .
               <br />
               repox commit &quot;feat: init&quot;
               <br />
-              repox status
-              <br />
-              repox log
-              <br />
               repox push
               <br />
               repox pull
               <br />
-              repox revert &lt;commitId&gt;
+              repox log / status
             </div>
           </div>
         </aside>

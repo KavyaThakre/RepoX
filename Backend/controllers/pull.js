@@ -1,48 +1,59 @@
 const fs = require("fs").promises;
 const path = require("path");
 const { s3, S3_BUCKET } = require("../config/aws-config");
+const { readRepoConfig } = require("./remote");
 
 async function pull() {
-  const repoPath = path.join(process.cwd(), ".git");
+  const cwd = process.cwd();
+  const repoPath = path.join(cwd, ".git");
 
   try {
-    let continuationToken = undefined;
-    let pulledCount = 0;
+    const repoConfig = await readRepoConfig(cwd);
+    const scopedPrefix = repoConfig.repoId
+      ? `repos/${repoConfig.repoId}/commits/`
+      : "commits/";
 
-    do {
-      const data = await s3
-        .listObjectsV2({
-          Bucket: S3_BUCKET,
-          Prefix: "commits/",
-          ContinuationToken: continuationToken,
-        })
-        .promise();
+    async function pullFromPrefix(prefix) {
+      let continuationToken = undefined;
+      let count = 0;
 
-      const objects = data.Contents || [];
-      for (const object of objects) {
-        const key = object.Key;
-        if (!key || key.endsWith("/")) {
-          continue;
-        }
-
-        const targetPath = path.join(repoPath, key);
-        await fs.mkdir(path.dirname(targetPath), { recursive: true });
-
-        const fileContent = await s3
-          .getObject({
+      do {
+        const data = await s3
+          .listObjectsV2({
             Bucket: S3_BUCKET,
-            Key: key,
+            Prefix: prefix,
+            ContinuationToken: continuationToken,
           })
           .promise();
 
-        await fs.writeFile(targetPath, fileContent.Body);
-        pulledCount++;
-      }
+        for (const object of data.Contents || []) {
+          const key = object.Key;
+          if (!key || key.endsWith("/")) continue;
 
-      continuationToken = data.IsTruncated ? data.NextContinuationToken : undefined;
-    } while (continuationToken);
+          const relInsideCommits = key.slice(prefix.length);
+          const targetPath = path.join(repoPath, "commits", relInsideCommits);
+          await fs.mkdir(path.dirname(targetPath), { recursive: true });
 
-    console.log(`Pulled all commits from S3 (${pulledCount} file(s) synced)`);
+          const fileContent = await s3
+            .getObject({ Bucket: S3_BUCKET, Key: key })
+            .promise();
+
+          await fs.writeFile(targetPath, fileContent.Body);
+          count++;
+        }
+
+        continuationToken = data.IsTruncated ? data.NextContinuationToken : undefined;
+      } while (continuationToken);
+
+      return count;
+    }
+
+    let pulledCount = await pullFromPrefix(scopedPrefix);
+    if (pulledCount === 0 && scopedPrefix !== "commits/") {
+      pulledCount = await pullFromPrefix("commits/");
+    }
+
+    console.log(`Pulled commits from S3 (${pulledCount} file(s) synced)`);
   } catch (err) {
     console.error("Error pulling commits:", err.message || err);
   }

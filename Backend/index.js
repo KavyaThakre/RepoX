@@ -15,6 +15,8 @@ const { commit } = require("./controllers/commit");
 const { status } = require("./controllers/status");
 const { log } = require("./controllers/log");
 const { revert } = require("./controllers/revert");
+const { loginCli, logoutCli } = require("./controllers/cliAuth");
+const { linkRemote } = require("./controllers/remote");
 const mainRouter = require("./routes/mainRouter");
 
 dotenv.config({ path: path.join(__dirname, ".env") });
@@ -22,6 +24,25 @@ dotenv.config({ path: path.join(__dirname, ".env") });
 yargs(hideBin(process.argv))
   .command("init", "Initialize a new RepoX repository", {}, init)
   .command("start", "Start the RepoX API server", {}, startServer)
+  .command(
+    "login [identifier] [password]",
+    "Authenticate CLI with your RepoX web account",
+    (y) => {
+      y.positional("identifier", { type: "string", description: "Username or email" });
+      y.positional("password", { type: "string", description: "Account password" });
+      y.option("api", { type: "string", description: "RepoX API base URL" });
+    },
+    (argv) => loginCli(argv.identifier, argv.password, argv.api)
+  )
+  .command("logout", "Sign out of RepoX CLI", {}, logoutCli)
+  .command(
+    "remote <repo>",
+    "Link this local repo to a web repository (name or ID)",
+    (y) => {
+      y.positional("repo", { type: "string", description: "Repository name or ID" });
+    },
+    (argv) => linkRemote(argv.repo)
+  )
   .command(
     "add <file>",
     "Stage a file or directory (use . for all)",

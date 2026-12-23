@@ -390,30 +390,40 @@ async function syncS3CommitsToRepo(req, res) {
 
     const { s3, S3_BUCKET } = require("../config/aws-config");
     let continuationToken = undefined;
+    const scopedPrefix = `repos/${id}/commits/`;
     const grouped = new Map();
 
-    do {
-      const data = await s3
-        .listObjectsV2({
-          Bucket: S3_BUCKET,
-          Prefix: "commits/",
-          ContinuationToken: continuationToken,
-        })
-        .promise();
+    async function collectFromPrefix(prefix) {
+      continuationToken = undefined;
+      do {
+        const data = await s3
+          .listObjectsV2({
+            Bucket: S3_BUCKET,
+            Prefix: prefix,
+            ContinuationToken: continuationToken,
+          })
+          .promise();
 
-      for (const obj of data.Contents || []) {
-        const key = obj.Key;
-        if (!key || key.endsWith("/")) continue;
-        const parts = key.split("/");
-        if (parts.length < 3 || parts[0] !== "commits") continue;
-        const commitId = parts[1];
-        const relPath = parts.slice(2).join("/");
-        if (!grouped.has(commitId)) grouped.set(commitId, []);
-        grouped.get(commitId).push({ key, relPath });
-      }
+        for (const obj of data.Contents || []) {
+          const key = obj.Key;
+          if (!key || key.endsWith("/")) continue;
+          const afterPrefix = key.slice(prefix.length);
+          const parts = afterPrefix.split("/");
+          if (parts.length < 2) continue;
+          const commitId = parts[0];
+          const relPath = parts.slice(1).join("/");
+          if (!grouped.has(commitId)) grouped.set(commitId, []);
+          grouped.get(commitId).push({ key, relPath });
+        }
 
-      continuationToken = data.IsTruncated ? data.NextContinuationToken : undefined;
-    } while (continuationToken);
+        continuationToken = data.IsTruncated ? data.NextContinuationToken : undefined;
+      } while (continuationToken);
+    }
+
+    await collectFromPrefix(scopedPrefix);
+    if (grouped.size === 0) {
+      await collectFromPrefix("commits/");
+    }
 
     const existingIds = new Set(repo.commits.map((c) => c.commitId));
     const fileMap = new Map(repo.content.map((f) => [f.path, f.content]));
@@ -479,6 +489,83 @@ async function syncS3CommitsToRepo(req, res) {
     return res.status(500).json({
       message: err.message || "Failed to sync commits from S3",
     });
+  }
+}
+
+async function pushCommitsFromCli(req, res) {
+  const { id } = req.params;
+  const { commits } = req.body;
+
+  try {
+    if (!mongoose.isValidObjectId(id)) {
+      return res.status(400).json({ message: "Invalid repository ID" });
+    }
+    if (!Array.isArray(commits) || commits.length === 0) {
+      return res.status(400).json({ message: "Commits array is required" });
+    }
+
+    const repo = await Repository.findById(id);
+    if (!repo) {
+      return res.status(404).json({ message: "Repository not found" });
+    }
+    if (repo.owner.toString() !== req.user.id) {
+      return res.status(403).json({ message: "Forbidden" });
+    }
+
+    const existingIds = new Set(repo.commits.map((c) => c.commitId));
+    const fileMap = new Map(repo.content.map((f) => [f.path, f.content]));
+    const pushed = [];
+
+    const ordered = [...commits].sort(
+      (a, b) => new Date(a.date || 0) - new Date(b.date || 0)
+    );
+
+    for (const c of ordered) {
+      const commitId = c.commitId || c.id;
+      if (!commitId || existingIds.has(commitId)) continue;
+
+      const loadedFiles = [];
+      for (const f of c.files || []) {
+        if (!f.path) continue;
+        const cleanPath = String(f.path).trim().replace(/^\/+/, "");
+        const content = typeof f.content === "string" ? f.content : "";
+        loadedFiles.push({ path: cleanPath, content });
+        fileMap.set(cleanPath, content);
+      }
+
+      const commitObj = {
+        commitId,
+        message: (c.message || "CLI commit").trim(),
+        author: c.author || req.user.username,
+        date: c.date ? new Date(c.date) : new Date(),
+        files: loadedFiles,
+      };
+      pushed.push(commitObj);
+      existingIds.add(commitId);
+    }
+
+    if (pushed.length > 0) {
+      const newestFirst = [...pushed].reverse();
+      repo.commits = [...newestFirst, ...repo.commits];
+      repo.content = Array.from(fileMap.entries()).map(([filePath, content]) => ({
+        path: filePath,
+        content,
+      }));
+      await repo.save();
+
+      const io = req.app.get("io");
+      if (io) {
+        io.emit("repo:commit", { repoId: id, commit: newestFirst[0] });
+      }
+    }
+
+    return res.json({
+      pushedCount: pushed.length,
+      repository: repo,
+    });
+  } catch (err) {
+    console.error("Error pushing CLI commits:", err);
+    return res.status(500).json({ message: "Server error" });
   }
 }
 
@@ -578,6 +665,7 @@ module.exports = {
   revertRepoCommit,
   syncLocalCommitsToRepo,
   syncS3CommitsToRepo,
+  pushCommitsFromCli,
   toggleVisibilityById,
   toggleStarRepository,
   deleteRepositoryById,
