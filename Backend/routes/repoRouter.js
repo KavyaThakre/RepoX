@@ -16,6 +16,7 @@ repoRouter.post(
   repoController.revertRepoCommit
 );
 repoRouter.post("/:id/sync-local", requireAuth, repoController.syncLocalCommitsToRepo);
+repoRouter.post("/:id/sync-s3", requireAuth, repoController.syncS3CommitsToRepo);
 repoRouter.patch("/:id/visibility", requireAuth, repoController.toggleVisibilityById);
 repoRouter.post("/:id/star", requireAuth, repoController.toggleStarRepository);
 repoRouter.delete("/:id", requireAuth, repoController.deleteRepositoryById);

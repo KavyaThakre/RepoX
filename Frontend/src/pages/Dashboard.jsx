@@ -117,21 +117,21 @@ export default function Dashboard() {
               </span>
             </div>
             <div className="cli-box">
-              node index.js init
+              repox init
               <br />
-              node index.js add .
+              repox add .
               <br />
-              node index.js commit &quot;feat: init&quot;
+              repox commit &quot;feat: init&quot;
               <br />
-              node index.js status
+              repox status
               <br />
-              node index.js log
+              repox log
               <br />
-              node index.js push
+              repox push
               <br />
-              node index.js pull
+              repox pull
               <br />
-              node index.js revert &lt;commitId&gt;
+              repox revert &lt;commitId&gt;
             </div>
           </div>
         </aside>

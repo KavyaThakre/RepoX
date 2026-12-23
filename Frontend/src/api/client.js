@@ -62,6 +62,8 @@ export const api = {
     request(`/repos/${id}/commits/${commitId}/revert`, { method: "POST" }),
   syncLocalCommits: (id) =>
     request(`/repos/${id}/sync-local`, { method: "POST" }),
+  syncS3Commits: (id) =>
+    request(`/repos/${id}/sync-s3`, { method: "POST" }),
 
   // Issues
   getIssues: (repoId, status = "") =>

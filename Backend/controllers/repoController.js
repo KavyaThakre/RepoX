@@ -371,6 +371,117 @@ async function syncLocalCommitsToRepo(req, res) {
   }
 }
 
+async function syncS3CommitsToRepo(req, res) {
+  const { id } = req.params;
+  const METADATA_NAMES = new Set(["commit.json", "commit", "commits"]);
+
+  try {
+    if (!mongoose.isValidObjectId(id)) {
+      return res.status(400).json({ message: "Invalid repository ID" });
+    }
+
+    const repo = await Repository.findById(id);
+    if (!repo) {
+      return res.status(404).json({ message: "Repository not found" });
+    }
+    if (repo.owner.toString() !== req.user.id) {
+      return res.status(403).json({ message: "Forbidden" });
+    }
+
+    const { s3, S3_BUCKET } = require("../config/aws-config");
+    let continuationToken = undefined;
+    const grouped = new Map();
+
+    do {
+      const data = await s3
+        .listObjectsV2({
+          Bucket: S3_BUCKET,
+          Prefix: "commits/",
+          ContinuationToken: continuationToken,
+        })
+        .promise();
+
+      for (const obj of data.Contents || []) {
+        const key = obj.Key;
+        if (!key || key.endsWith("/")) continue;
+        const parts = key.split("/");
+        if (parts.length < 3 || parts[0] !== "commits") continue;
+        const commitId = parts[1];
+        const relPath = parts.slice(2).join("/");
+        if (!grouped.has(commitId)) grouped.set(commitId, []);
+        grouped.get(commitId).push({ key, relPath });
+      }
+
+      continuationToken = data.IsTruncated ? data.NextContinuationToken : undefined;
+    } while (continuationToken);
+
+    const existingIds = new Set(repo.commits.map((c) => c.commitId));
+    const fileMap = new Map(repo.content.map((f) => [f.path, f.content]));
+    const imported = [];
+
+    for (const [commitId, items] of grouped.entries()) {
+      if (existingIds.has(commitId)) continue;
+
+      let meta = { id: commitId, message: "(synced from S3)", date: null };
+      const loadedFiles = [];
+
+      for (const { key, relPath } of items) {
+        const objData = await s3.getObject({ Bucket: S3_BUCKET, Key: key }).promise();
+        const text = objData.Body.toString("utf8");
+
+        if (METADATA_NAMES.has(relPath)) {
+          try {
+            const parsed = JSON.parse(text);
+            meta = {
+              id: parsed.id || commitId,
+              message: parsed.message || meta.message,
+              date: parsed.date || meta.date,
+            };
+          } catch {
+            // Keep default metadata
+          }
+        } else {
+          loadedFiles.push({ path: relPath, content: text });
+          fileMap.set(relPath, text);
+        }
+      }
+
+      imported.push({
+        commitId: meta.id,
+        message: meta.message,
+        author: req.user.username,
+        date: meta.date ? new Date(meta.date) : new Date(),
+        files: loadedFiles,
+      });
+    }
+
+    imported.sort((a, b) => new Date(b.date) - new Date(a.date));
+    repo.commits = [...imported, ...repo.commits];
+    repo.content = Array.from(fileMap.entries()).map(([filePath, content]) => ({
+      path: filePath,
+      content,
+    }));
+
+    await repo.save();
+
+    const io = req.app.get("io");
+    if (io && imported.length > 0) {
+      io.emit("repo:commit", { repoId: id, commit: imported[0] });
+    }
+
+    return res.json({
+      importedCount: imported.length,
+      bucket: S3_BUCKET,
+      repository: repo,
+    });
+  } catch (err) {
+    console.error("Error syncing S3 commits:", err);
+    return res.status(500).json({
+      message: err.message || "Failed to sync commits from S3",
+    });
+  }
+}
+
 async function toggleVisibilityById(req, res) {
   const { id } = req.params;
   try {
@@ -466,6 +577,7 @@ module.exports = {
   createRepoCommit,
   revertRepoCommit,
   syncLocalCommitsToRepo,
+  syncS3CommitsToRepo,
   toggleVisibilityById,
   toggleStarRepository,
   deleteRepositoryById,

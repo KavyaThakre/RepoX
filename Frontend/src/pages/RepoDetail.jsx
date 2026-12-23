@@ -11,6 +11,7 @@ import {
   FileText,
   RotateCcw,
   RefreshCw,
+  CloudDownload,
   Trash2,
   CheckCircle2,
 } from "lucide-react";
@@ -27,6 +28,7 @@ export default function RepoDetail() {
   const [selectedFile, setSelectedFile] = useState(null);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
+  const [syncingS3, setSyncingS3] = useState(false);
 
   // Commit form
   const [filePath, setFilePath] = useState("");
@@ -127,6 +129,27 @@ export default function RepoDetail() {
       setNotice(`Imported ${res.importedCount} local commit(s).`);
     } catch (err) {
       setError(err.message);
+    }
+  };
+
+  const handleSyncS3 = async () => {
+    setError("");
+    setNotice("");
+    setSyncingS3(true);
+    try {
+      const res = await api.syncS3Commits(repo._id);
+      setRepo((prev) => ({
+        ...res.repository,
+        owner: prev.owner,
+        issues: prev.issues,
+      }));
+      setNotice(
+        `Imported ${res.importedCount} commit(s) from S3 (${res.bucket}).`
+      );
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setSyncingS3(false);
     }
   };
 
@@ -282,14 +305,26 @@ export default function RepoDetail() {
 
         <div style={{ display: "flex", gap: 8 }}>
           {isOwner && (
-            <button
-              type="button"
-              className="btn btn-sm"
-              onClick={handleSyncLocal}
-              title="Import commits from local Backend/.git/commits"
-            >
-              <RefreshCw size={14} /> Sync Local .git
-            </button>
+            <>
+              <button
+                type="button"
+                className="btn btn-sm"
+                onClick={handleSyncS3}
+                disabled={syncingS3}
+                title="Import commits pushed via CLI to your AWS S3 bucket"
+              >
+                <CloudDownload size={14} />{" "}
+                {syncingS3 ? "Syncing S3..." : "Sync from S3"}
+              </button>
+              <button
+                type="button"
+                className="btn btn-sm"
+                onClick={handleSyncLocal}
+                title="Import commits from local Backend/.git/commits"
+              >
+                <RefreshCw size={14} /> Sync Local .git
+              </button>
+            </>
           )}
           <button
             type="button"

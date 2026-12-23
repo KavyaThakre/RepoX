@@ -6,6 +6,9 @@
   "author": "",
   "type": "commonjs",
   "main": "index.js",
+  "bin": {
+    "repox": "./index.js"
+  },
   "scripts": {
     "start": "node index.js start",
     "cli": "node index.js"

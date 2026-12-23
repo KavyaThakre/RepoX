@@ -1,7 +1,9 @@
+#!/usr/bin/env node
 const express = require("express");
 const mongoose = require("mongoose");
 const cors = require("cors");
 const http = require("node:http");
+const path = require("node:path");
 const { Server } = require("socket.io");
 const dotenv = require("dotenv");
 const yargs = require("yargs");
@@ -15,7 +17,7 @@ const { log } = require("./controllers/log");
 const { revert } = require("./controllers/revert");
 const mainRouter = require("./routes/mainRouter");
 
-dotenv.config();
+dotenv.config({ path: path.join(__dirname, ".env") });
 
 yargs(hideBin(process.argv))
   .command("init", "Initialize a new RepoX repository", {}, init)
