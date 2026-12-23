@@ -78,6 +78,10 @@ export default function RepoDetail() {
     return <div className="container muted">Loading repository...</div>;
   }
 
+  const isLocalHost =
+    window.location.hostname === "localhost" ||
+    window.location.hostname === "127.0.0.1";
+
   const isOwner = user && repo.owner && user._id === repo.owner._id;
   const isStarred =
     user &&
@@ -144,7 +148,9 @@ export default function RepoDetail() {
         issues: prev.issues,
       }));
       setNotice(
-        `Imported ${res.importedCount} commit(s) from S3 (${res.bucket}).`
+        res.importedCount > 0
+          ? `Imported ${res.importedCount} new commit(s) from S3 (${res.bucket}).`
+          : `Already up-to-date with S3 (${res.bucket}).`
       );
     } catch (err) {
       setError(err.message);
@@ -316,14 +322,16 @@ export default function RepoDetail() {
                 <CloudDownload size={14} />{" "}
                 {syncingS3 ? "Syncing S3..." : "Sync from S3"}
               </button>
-              <button
-                type="button"
-                className="btn btn-sm"
-                onClick={handleSyncLocal}
-                title="Import commits from local Backend/.git/commits"
-              >
-                <RefreshCw size={14} /> Sync Local .git
-              </button>
+              {isLocalHost && (
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  onClick={handleSyncLocal}
+                  title="Import commits from local Backend/.git/commits"
+                >
+                  <RefreshCw size={14} /> Sync Local .git
+                </button>
+              )}
             </>
           )}
           <button
